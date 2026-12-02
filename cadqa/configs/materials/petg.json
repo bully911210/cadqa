@@ -1,0 +1,25 @@
+{
+  "id": "petg",
+  "name": "PETG (generic)",
+  "type": "PETG",
+  "filament_diameter": 1.75,
+  "density_g_cm3": 1.27,
+  "nozzle_temp": 240,
+  "bed_temp": 75,
+  "overhang_max_deg": 45,
+  "max_bridge_mm": 8,
+  "shrinkage": 0.004,
+  "min_wall_perimeters": null,
+  "mechanical_typical": {
+    "E_xy_MPa": 2000,
+    "E_z_MPa": 1800,
+    "poisson": 0.38,
+    "G_MPa": 725,
+    "tensile_strength_xy_MPa": 40,
+    "tensile_strength_z_MPa": 22,
+    "source": "Typical published ranges for printed PETG at 100% infill. NOT certified; verify against your filament TDS or a test coupon."
+  },
+  "price_per_kg": 420,
+  "price_currency": "ZAR",
+  "price_note": "Assumed retail price per kg; edit to your supplier price."
+}

@@ -1,0 +1,31 @@
+{
+  "id": "sparkx_i7",
+  "name": "Creality SparkX i7",
+  "source": "Creality spec sheet: 260 x 260 x 255 mm build volume, 0.4 mm hardened steel nozzle (0.2/0.6/0.8 optional), max nozzle 300 C, bed 100 C, textured PEI.",
+  "build_volume": {"x": 260, "y": 260, "z": 255},
+  "bed_shape": "rectangular",
+  "bed_margin_mm": 2.0,
+  "excluded_regions": [],
+  "nozzle_diameter": 0.4,
+  "line_width": 0.42,
+  "layer_height": 0.2,
+  "first_layer_height": 0.2,
+  "perimeters": 2,
+  "required_wall_perimeters": 2,
+  "top_solid_layers": 4,
+  "bottom_solid_layers": 3,
+  "infill_density": "15%",
+  "brim_width": 0,
+  "skirts": 1,
+  "skirt_distance": 3,
+  "calibration": {
+    "xy_hole_shrink_mm": null,
+    "xy_outer_growth_mm": null,
+    "note": "Fill these from a printed calibration coupon (measured hole diameter minus nominal, outer dimension minus nominal). Until then fit checks report WARNING."
+  },
+  "slicer": {
+    "engine": "prusaslicer",
+    "gcode_flavor": "marlin2",
+    "note": "PrusaSlicer profile approximating the i7. Creality Print / OrcaSlicer profiles can differ; use --slicer-config to load an exported .ini."
+  }
+}

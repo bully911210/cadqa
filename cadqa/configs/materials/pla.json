@@ -1,0 +1,25 @@
+{
+  "id": "pla",
+  "name": "PLA (generic)",
+  "type": "PLA",
+  "filament_diameter": 1.75,
+  "density_g_cm3": 1.24,
+  "nozzle_temp": 215,
+  "bed_temp": 60,
+  "overhang_max_deg": 50,
+  "max_bridge_mm": 10,
+  "shrinkage": 0.003,
+  "min_wall_perimeters": null,
+  "mechanical_typical": {
+    "E_xy_MPa": 3000,
+    "E_z_MPa": 2600,
+    "poisson": 0.33,
+    "G_MPa": 1130,
+    "tensile_strength_xy_MPa": 45,
+    "tensile_strength_z_MPa": 25,
+    "source": "Typical published ranges for printed PLA at 100% infill. NOT certified for any specific filament; measure or take from the filament TDS before relying on FEA."
+  },
+  "price_per_kg": 380,
+  "price_currency": "ZAR",
+  "price_note": "Assumed retail price per kg; edit to your supplier price."
+}

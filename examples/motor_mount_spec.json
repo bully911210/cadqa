@@ -1,0 +1,35 @@
+{
+  "source_drawing": "MM-100 motor mount, rev A (text brief)",
+  "purpose": "Holds a 42 mm stepper motor on the upright; base bolted to a frame with 4 x M5. Motor side load up to 40 N.",
+  "units": "mm",
+  "print_orientation": "+Z up (as modelled)",
+  "export": {"format": "stl", "tolerance_mm": 0.01},
+  "dimensions": [
+    {"id": "D1", "name": "base length", "type": "bbox", "axis": "x", "nominal": 70, "tol": 0.1},
+    {"id": "D2", "name": "base width", "type": "bbox", "axis": "y", "nominal": 50, "tol": 0.1},
+    {"id": "D3", "name": "overall height", "type": "bbox", "axis": "z", "nominal": 55, "tol": 0.1},
+    {"id": "D4", "name": "base thickness", "type": "face_distance", "face_a": {"normal": [0, 0, -1], "near": [40, 0, 0]}, "face_b": {"normal": [0, 0, 1], "near": [40, 0, 5]}, "nominal": 5, "tol": 0.05},
+    {"id": "D5", "name": "upright thickness", "type": "face_distance", "face_a": {"normal": [-1, 0, 0], "near": [0, 0, 40]}, "face_b": {"normal": [1, 0, 0], "near": [5, 0, 45]}, "nominal": 5, "tol": 0.05},
+    {"id": "D6", "name": "upright to base angle", "type": "angle", "face_a": {"normal": [1, 0, 0], "near": [5, 0, 45]}, "face_b": {"normal": [0, 0, 1], "near": [40, 0, 5]}, "nominal": 90, "tol": 0.25},
+    {"id": "D7", "name": "bolt pitch X", "type": "hole_distance", "hole_a": "H1", "hole_b": "H3", "nominal": 38, "tol": 0.1}
+  ],
+  "holes": [
+    {"id": "H1", "position": [17, -17.5, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.2], "tol_position": 0.1, "depth": "through", "drives_param": "bolt_d"},
+    {"id": "H2", "position": [17, 17.5, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.2], "tol_position": 0.1, "depth": "through"},
+    {"id": "H3", "position": [55, -17.5, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.2], "tol_position": 0.1, "depth": "through"},
+    {"id": "H4", "position": [55, 17.5, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.2], "tol_position": 0.1, "depth": "through"},
+    {"id": "B1", "position": [0, 0, 33], "axis": [1, 0, 0], "diameter": 22.0, "tol_diameter": [0.0, 0.2], "tol_position": 0.1, "depth": "through"}
+  ],
+  "supports": {"policy": "allowed"},
+  "adjustable_params": [{"param": "gusset_t", "addresses": ["wall_thickness"], "max": 4, "margin_mm": 0.2}],
+  "structural": {
+    "required": true,
+    "accept_library_properties": true,
+    "constraints": [{"type": "fixed", "face": {"normal": [0, 0, -1], "near": [40, 0, 0]}}],
+    "loads": [{"face": {"normal": [-1, 0, 0], "near": [0, 0, 50]}, "force_N": [40, 0, 0]}],
+    "required_safety_factor": 2.0,
+    "max_displacement_mm": 0.5,
+    "mesh_size_mm": 2.5,
+    "modal": {"modes": 4, "min_frequency_hz": 150}
+  }
+}

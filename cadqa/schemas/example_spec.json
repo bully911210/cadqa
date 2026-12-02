@@ -1,0 +1,30 @@
+{
+  "source_drawing": "bracket_drawing_rev_A.pdf",
+  "units": "mm",
+  "default_tolerance": [0.1, 0.1],
+  "print_orientation": "+Z up (as modelled)",
+  "orientation_locked": false,
+  "export": {"format": "stl", "tolerance_mm": 0.01, "angular_tolerance": 0.1},
+  "dimensions": [
+    {"id": "D1", "name": "overall length", "type": "bbox", "axis": "x", "nominal": 80, "tol": 0.1, "critical": true, "source": "specified", "drives_param": "length"},
+    {"id": "D2", "name": "overall width",  "type": "bbox", "axis": "y", "nominal": 30, "tol": 0.1, "source": "specified"},
+    {"id": "D3", "name": "base plate thickness", "type": "face_distance",
+      "face_a": {"normal": [0, 0, -1], "near": [20, 0, 0]}, "face_b": {"normal": [0, 0, 1], "near": [20, 0, 5]},
+      "nominal": 5, "tol": 0.05, "source": "specified"},
+    {"id": "D4", "name": "hole pitch", "type": "hole_distance", "hole_a": "H1", "hole_b": "H2", "nominal": 60, "tol": 0.1, "critical": true},
+    {"id": "D5", "name": "rib to base angle", "type": "angle",
+      "face_a": {"normal": [1, 0, 0], "near": [2.5, 0, 15]}, "face_b": {"normal": [0, 0, 1], "near": [20, 0, 5]},
+      "nominal": 90, "tol": 0.5, "convention": "between_faces"},
+    {"id": "D6", "name": "rib height", "type": "bbox", "axis": "z", "nominal": 25, "tol": 0.2, "source": "inferred"}
+  ],
+  "holes": [
+    {"id": "H1", "position": [-30, 0, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.15], "tol_position": 0.1, "depth": "through", "critical": true, "drives_param": "hole_d"},
+    {"id": "H2", "position": [30, 0, 0], "axis": [0, 0, 1], "diameter": 5.5, "tol_diameter": [0.05, 0.15], "tol_position": 0.1, "depth": "through", "critical": true}
+  ],
+  "wall_thickness": {"min_mm": null, "samples": 6000, "min_region_area_mm2": 1.0},
+  "supports": {"policy": "allowed", "overhang_threshold_deg": null, "max_unsupported_area_mm2": 0.5},
+  "adjustable_params": [
+    {"param": "thickness", "addresses": ["wall_thickness"], "max": 8, "margin_mm": 0.1}
+  ],
+  "repair": {"allow_mesh_repair": true, "max_hole_edges": 64}
+}
