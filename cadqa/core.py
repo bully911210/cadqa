@@ -26,7 +26,10 @@ CATEGORY = {
     "layers": "Printability",
     "orientation": "Printability",
     "structural": "Structural analysis",
+    "mass_properties": "Dimensional compliance",
 }
+# informational tests: always run, never required, and only counted in a category when they flag something
+INFORMATIONAL = {"mass_properties"}
 
 log = logging.getLogger("cadqa")
 

@@ -26,6 +26,6 @@
   "slicer": {
     "engine": "prusaslicer",
     "gcode_flavor": "marlin2",
-    "note": "PrusaSlicer profile approximating the i7. Creality Print / OrcaSlicer profiles can differ; use --slicer-config to load an exported .ini."
+    "note": "PrusaSlicer profile approximating the i7. Creality Print / OrcaSlicer profiles can differ; use --slicer-ini to load an exported .ini."
   }
 }

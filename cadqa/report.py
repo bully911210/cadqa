@@ -6,7 +6,7 @@ import html
 import json
 import os
 
-from .core import PASS, FAIL, WARNING, NOT_RUN, CATEGORY, r
+from .core import PASS, FAIL, WARNING, NOT_RUN, CATEGORY, INFORMATIONAL, r
 
 CATEGORIES = ["CAD geometry validity", "Dimensional compliance", "Mesh validity", "Printability", "Structural analysis"]
 # tests that must run for an overall PASS (structural only when the user marks it required)
@@ -17,7 +17,7 @@ def assess(results, structural_required=False, mesh_only=False):
     by = {t["test"]: t for t in results}
     cats = {}
     for c in CATEGORIES:
-        ts = [t for t in results if t["category"] == c]
+        ts = [t for t in results if t["category"] == c and not (t["test"] in INFORMATIONAL and t["status"] in (PASS, NOT_RUN))]
         if not ts:
             cats[c] = NOT_RUN
             continue
@@ -106,7 +106,7 @@ def _badge(s):
 
 def _fmt(v):
     if v is None:
-        return "–"
+        return "-"
     if isinstance(v, float):
         return f"{v:.4g}"
     s = json.dumps(v, default=str) if isinstance(v, (list, dict)) else str(v)
@@ -133,7 +133,7 @@ def render_html(rep, outdir):
         keep = {k: v for k, v in (t.get("details") or {}).items() if k in
                 ("assumptions", "limitations", "limitation", "material_used", "loads", "constraints", "recommendation",
                  "orientation_ranking", "estimated_time", "filament_g", "filament_cm3", "layers", "thin_regions",
-                 "support_extra_cm3", "regions", "alternatives", "fits", "note")}
+                 "support_extra_cm3", "regions", "alternatives", "fits", "note", "gaps", "convergence")}
         if keep:
             rows.append("<details><summary>Details</summary><pre>" + html.escape(json.dumps(keep, indent=1, default=str)) + "</pre></details>")
     cats = "".join(f"<tr><td>{c}</td><td>{_badge(s)}</td></tr>" for c, s in fa["categories"].items())
@@ -143,7 +143,7 @@ def render_html(rep, outdir):
         f"<td>{html.escape(x.get('modification', ''))}</td><td>{_fmt(x.get('previous_result'))}</td><td>{_fmt(x.get('new_result'))}</td></tr>"
         for x in reps)
     pc = rep["printer_configuration"]
-    return f"""<!doctype html><html><head><meta charset="utf-8"><title>QA report – {html.escape(str(m.get('name')))}</title>
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>QA report - {html.escape(str(m.get('name')))}</title>
 <style>body{{font-family:Inter,Arial,sans-serif;margin:28px;color:#111;font-size:12px}} table{{border-collapse:collapse;width:100%;margin:6px 0 14px}}
 td,th{{border:1px solid #ccc;padding:4px 6px;vertical-align:top;text-align:left}} th{{background:#f2f2f2}}
 .b{{color:#fff;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600}} h1{{margin-bottom:2px}} small{{color:#666;font-weight:normal}}

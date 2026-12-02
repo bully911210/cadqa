@@ -4,6 +4,8 @@
   python -m cadqa run --model part.py --spec spec.json --printer sparkx_i7 --material pla --out qa_out [--repair]
   python -m cadqa selftest                             # run the defect-fixture test suite
   python -m cadqa template --out spec.json             # write a starter dimensional spec
+  python -m cadqa preview --model part.py --spec spec.json [--params '{...}'] [--out dir]   # resolve selectors, no tests
+  python -m cadqa project --dirs qa/a qa/b --out project_out [--title T] [--baseline old/project_summary.json]
 """
 from __future__ import annotations
 
@@ -57,6 +59,18 @@ def main(argv=None):
     ri.add_argument("--spec")
     ri.add_argument("--printer", default="sparkx_i7")
     ri.add_argument("--material", default="pla")
+    pv = sub.add_parser("preview", help="resolve every selector in a spec (faces, holes, FEA loads/constraints) without running tests")
+    pv.add_argument("--model", required=True)
+    pv.add_argument("--spec", required=True)
+    pv.add_argument("--structural", help="structural load case JSON (else spec['structural'])")
+    pv.add_argument("--params", help="JSON dict of CadQuery parameter overrides")
+    pv.add_argument("--out", default=".", help="directory for preview.json")
+    pj = sub.add_parser("project", help="combine finished runs into a project summary and one dossier PDF")
+    pj.add_argument("--dirs", nargs="+", required=True, help="output directories of finished runs (qa_report.json inside)")
+    pj.add_argument("--out", default="project_out")
+    pj.add_argument("--title", default="Project inspection dossier")
+    pj.add_argument("--baseline", help="project_summary.json of an earlier project run, for the retest table")
+    pj.add_argument("--match-mm", type=float, default=5.0, help="location distance for matching defects in the retest table")
     t = sub.add_parser("template")
     t.add_argument("--out", default="spec.json")
     r = sub.add_parser("run")
@@ -88,6 +102,25 @@ def main(argv=None):
         cfg = {"model_path": a.model, "spec": spec, "printer": R.load_config("printers", a.printer),
                "material": R.load_config("materials", a.material), "structural": spec.get("structural"), "outdir": a.dir}
         print(json.dumps({k: v for k, v in inspection.rebuild(a.dir, cfg).items() if k != "figures"}, indent=1))
+        return 0
+    if a.cmd == "preview":
+        from . import preview as PV
+        spec = load_json(a.spec)
+        res = PV.preview(a.model, spec, json.loads(a.params) if a.params else None,
+                         load_json(a.structural) if a.structural else None)
+        print(PV.format_table(res))
+        print(f"\npreview.json: {PV.write(res, a.out)}")
+        return 0 if res["n_warnings"] == 0 else 3
+    if a.cmd == "project":
+        from . import project as PJ
+        res = PJ.build_project(a.dirs, a.out, title=a.title, baseline=a.baseline, match_mm=a.match_mm)
+        t = res["summary"]["totals"]
+        print(f"{t['parts']} part(s): {t['by_overall']}. Critical {t['critical']}, Major {t['major']}.")
+        if res["summary"].get("retest"):
+            print(f"Retest vs baseline: {res['summary']['retest']['counts']}")
+        print(f"Summary JSON: {res['json']}\nSummary PDF:  {res['summary_pdf']}\nDossier PDF:  {res['dossier_pdf']}")
+        for w in res["summary"].get("warnings", []):
+            print(f"  ! {w}")
         return 0
     if a.cmd == "template":
         src = os.path.join(HERE, "schemas", "example_spec.json")

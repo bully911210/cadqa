@@ -1,0 +1,60 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cadqa"
+version = "0.1.0"
+description = "Virtual engineering inspection lab for CAD models headed to a 3D printer: CAD, mesh, slicer and FEA checks with PDF and interactive 3D reports."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+authors = [{ name = "bully911210" }]
+keywords = ["cad", "3d-printing", "inspection", "fea", "mesh", "slicer", "quality-assurance"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Manufacturing",
+    "Topic :: Scientific/Engineering",
+]
+# pytest is a core dependency on purpose: `cadqa selftest` runs the bundled tests.
+# External programs (not pip-installable): PrusaSlicer CLI (`prusa-slicer`) and
+# CalculiX (`ccx`). See scripts/install_system_deps.sh.
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "trimesh>=4.0",
+    "manifold3d>=2.5",
+    "rtree>=1.0",
+    "networkx>=3.0",
+    "cadquery>=2.4",
+    "gmsh>=4.11",
+    "matplotlib>=3.7",
+    "weasyprint>=60",
+    "pypdf>=4.0",
+    "pytest>=7.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/bully911210/cadqa"
+Source = "https://github.com/bully911210/cadqa"
+
+[project.scripts]
+cadqa = "cadqa.__main__:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["cadqa", "cadqa.*"]
+
+[tool.setuptools.package-data]
+cadqa = [
+    "configs/printers/*.json",
+    "configs/materials/*.json",
+    "schemas/*.json",
+    "schemas/*.md",
+    "assets/*",
+    "tests/*.py",
+]

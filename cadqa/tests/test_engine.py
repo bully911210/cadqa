@@ -437,3 +437,248 @@ def test_flat_skin_uses_layer_rule_not_perimeter_rule(tmp):
     p2 = os.path.join(fx.FIX, "foil.stl")
     trimesh.creation.box((30, 30, 0.25)).export(p2)                 # about one layer: not printable as a part
     assert P.run_wall_thickness(mesh(p2), PR, MAT, {}, tmp, n_samples=3000).status == FAIL
+
+
+# ---------------- 0.2: exact minimum gap ----------------
+
+def _two_boxes(gap, min_gaps=None):
+    asm = {"parts": [{"name": "rotor", "model": fx.box()},
+                     {"name": "housing", "model": fx.box(), "transform": {"translate": [10 + gap, 0, 0]}}]}
+    if min_gaps is not None:
+        asm["min_gaps"] = min_gaps
+    return asm
+
+
+def test_min_gap_exact_and_reported(tmp):
+    t = C.run_clearance(_two_boxes(0.5), PR, MAT, fx.FIX, tmp)
+    c = check(t, "Minimum gap")
+    assert abs(c.actual - 0.5) < 1e-3 and c.status == PASS and not c.critical     # unlisted pair: information only
+    assert abs(c.location[0] - 10.25) < 1e-3
+    assert "BRepExtrema" in c.explanation
+
+
+def test_min_gap_limit_fails_and_passes(tmp):
+    bad = C.run_clearance(_two_boxes(0.5, [{"a": "rotor", "b": "housing", "min": 1.0}]), PR, MAT, fx.FIX, tmp)
+    c = check(bad, "Minimum gap")
+    assert c.status == FAIL and c.critical and abs(c.deviation + 0.5) < 1e-3
+    assert bad.status == FAIL
+    ok = C.run_clearance(_two_boxes(1.2, [{"a": "housing", "b": "rotor", "min": 1.0}]), PR, MAT, fx.FIX, tmp)
+    assert check(ok, "Minimum gap").status == PASS and abs(check(ok, "Minimum gap").actual - 1.2) < 1e-3
+
+
+# ---------------- 0.2: FEA mesh convergence ----------------
+
+BEAM_MAT = {"E_xy_MPa": 3000, "E_z_MPa": 3000, "poisson": 0.33, "tensile_strength_xy_MPa": 45, "tensile_strength_z_MPa": 25}
+
+
+def _beam_spec(h, **kw):
+    return {"material": BEAM_MAT, "constraints": [{"type": "fixed", "face": {"normal": [-1, 0, 0], "near": [0, 5, 5]}}],
+            "loads": [{"face": {"normal": [1, 0, 0], "near": [100, 5, 5]}, "force_N": [0, 0, -10]}], "mesh_size_mm": h, **kw}
+
+
+@pytest.mark.skipif(F.find_ccx() is None, reason="CalculiX not installed")
+def test_mesh_convergence_cantilever_pass(tmp):
+    t = F.run_structural(cad(fx.beam(), tmp), _beam_spec(5.0, convergence=True), MAT, tmp)
+    c = check(t, "Mesh convergence")
+    cv = t.details["convergence"]
+    assert c.status == PASS and not c.critical
+    assert cv["disp_change_pct"] <= 5 and cv["fine"]["nodes"] > cv["coarse"]["nodes"]
+    assert abs(cv["fine"]["mesh_size_mm"] - 5.0 / 1.5) < 1e-9
+    assert abs(cv["fine"]["max_displacement_mm"] - 1.3333) / 1.3333 < 0.03         # Euler-Bernoulli 1.333 mm
+    assert t.status == PASS
+
+
+@pytest.mark.skipif(F.find_ccx() is None, reason="CalculiX not installed")
+def test_mesh_convergence_flags_coarse_linear_mesh(tmp):
+    t = F.run_structural(cad(fx.beam(), tmp), _beam_spec(5.0, convergence=True), MAT, tmp, order=1)   # stiff tet4
+    c = check(t, "Mesh convergence")
+    assert c.status == WARNING and t.details["convergence"]["disp_change_pct"] > 5
+    assert "too coarse" in c.explanation
+
+
+@pytest.mark.skipif(F.find_ccx() is None, reason="CalculiX not installed")
+def test_mesh_convergence_flags_stress_singularity(tmp):
+    ss = {"material": BEAM_MAT, "constraints": [{"type": "fixed", "face": {"normal": [0, 0, -1], "near": [0, 0, 0]}}],
+          "loads": [{"face": {"normal": [0, 0, 1], "near": [25, 0, 35]}, "force_N": [0, 0, -20]}], "mesh_size_mm": 2.0,
+          "convergence": True}
+    t = F.run_structural(cad(fx.t_shape(), tmp), ss, MAT, tmp)
+    c = check(t, "Mesh convergence")
+    cv = t.details["convergence"]
+    assert c.status == WARNING and cv["disp_change_pct"] <= 5 and cv["stress_change_pct"] > 15
+    assert "sharp corner" in c.explanation
+    assert abs(c.location[0]) < 7 and abs(c.location[2] - 30) < 3          # peak sits at the unfilleted stem/arm corner
+
+
+# ---------------- 0.2: loads and constraints on cylindrical faces ----------------
+
+def _hoop_at_bore(t, ri, z_mid, band=2.0):
+    """Hoop stress at the bore at mid-length, from CalculiX's own nodal stresses (integration points extrapolated to the
+    nodes and averaged by the solver, .frd). Mean over bore-surface nodes within +-band of mid-length."""
+    f = np.load(t.artifacts["fea_fields"])
+    N, S = f["nodes"], f["s6_extrap"]
+    r = np.hypot(N[:, 0], N[:, 1])
+    sel = (np.abs(r - ri) < 1e-3) & (np.abs(N[:, 2] - z_mid) < band)
+    c, s = N[sel, 0] / r[sel], N[sel, 1] / r[sel]
+    hoop = S[sel, 0] * s ** 2 + S[sel, 1] * c ** 2 - 2 * S[sel, 3] * s * c      # e_theta = (-sin, cos, 0)
+    return float(hoop.mean()), int(sel.sum())
+
+
+@pytest.mark.skipif(F.find_ccx() is None, reason="CalculiX not installed")
+def test_internal_pressure_on_bore_matches_lame(tmp):
+    ri, ro, L, p = 5.0, 10.0, 40.0, 2.0
+    ss = {"material": BEAM_MAT, "constraints": [{"type": "fixed", "face": {"normal": [0, 0, -1], "near": [7.5, 0, 0]}}],
+          "loads": [{"cylinder": {"near": [0, 0, 20], "axis": [0, 0, 1], "diameter": 10, "kind": "hole"}, "pressure_MPa": p}],
+          "mesh_size_mm": 2.0}
+    t = F.run_structural(cad(fx.tube(), tmp), ss, MAT, tmp)
+    ld = t.details["loads"][0]
+    assert abs(ld["found_diameter_mm"] - 10) < 1e-6 and ld["found_kind"] == "hole"
+    assert abs(ld["area_mm2"] - 2 * np.pi * ri * L) / (2 * np.pi * ri * L) < 0.01
+    assert np.linalg.norm(ld["force_N"]) < 1e-3 * p * ld["area_mm2"]           # radial pressure is self-equilibrated
+    lame = p * (ro ** 2 + ri ** 2) / (ro ** 2 - ri ** 2)                          # 3.333 MPa
+    hoop, n = _hoop_at_bore(t, ri, L / 2)
+    assert n > 10
+    assert abs(hoop - lame) / lame < 0.10, (hoop, lame)
+
+
+@pytest.mark.skipif(F.find_ccx() is None, reason="CalculiX not installed")
+def test_cylinder_constraint_and_force_and_missing_selector(tmp):
+    m = cad(fx.tube(), tmp)
+    ss = {"material": BEAM_MAT,
+          "constraints": [{"type": "fixed", "cylinder": {"near": [0, 0, 20], "axis": [0, 0, 1], "diameter": 20, "kind": "boss"}}],
+          "loads": [{"cylinder": {"near": [0, 0, 20], "axis": [0, 0, 1], "diameter": 10, "kind": "hole"}, "force_N": [100, 0, 0]}],
+          "mesh_size_mm": 2.5}
+    t = F.run_structural(m, ss, MAT, tmp)
+    assert t.status == PASS, t.summary
+    cn = t.details["constraints"][0]
+    assert cn["found_kind"] == "boss" and abs(cn["found_diameter_mm"] - 20) < 1e-6 and cn["nodes"] > 50
+    f = np.load(t.artifacts["fea_fields"])
+    r_fixed = np.hypot(*f["nodes"][f["fixed"], :2].T)
+    assert np.all(np.abs(r_fixed - 10) < 0.2)              # only outer-wall nodes (midsides sit on chords)
+    assert t.details["loads"][0]["force_N"] == [100, 0, 0]
+    # a cylinder selector on a part with no cylinders must stop the setup, not guess
+    bad = dict(ss, constraints=[{"type": "fixed", "cylinder": {"near": [0, 5, 5], "axis": [1, 0, 0], "diameter": 4, "kind": "hole"}}],
+               loads=[{"face": {"normal": [1, 0, 0], "near": [100, 5, 5]}, "force_N": [0, 0, -10]}])
+    tb = F.run_structural(cad(fx.beam(), tmp), bad, MAT, tmp)
+    assert check(tb, "FEA setup").status == WARNING and "not found" in check(tb, "FEA setup").explanation
+
+
+# ---------------- 0.2: mass properties ----------------
+
+def test_mass_properties_offset_cylinder(tmp):
+    import math
+    from cadqa import massprops as MP
+    m = cad(fx.offset_cylinder(), tmp)                # r 10, h 20, axis 3 mm off the Z axis
+    V = math.pi * 10 ** 2 * 20
+    mass = V * 1.24 / 1000                            # 7.791 g in PLA
+    U = mass * 3.0
+    om = 3000 * 2 * math.pi / 60
+    spec = {"rotation": {"axis": [0, 0, 1], "origin": [0, 0, 0], "rpm": 3000}}
+    t = MP.run_mass_properties(m, MAT, spec)
+    d = t.details
+    assert t.status == PASS and not t.critical
+    assert abs(d["volume_mm3"] - V) / V < 1e-6 and abs(d["mass_g"] - mass) < 1e-4
+    assert np.allclose(d["cg_mm"], [3, 0, 10], atol=1e-6)
+    assert abs(d["cg_offset_mm"] - 3.0) < 1e-6 and abs(d["static_unbalance_gmm"] - U) < 1e-3
+    assert abs(d["centrifugal_force_N"] - U * 1e-6 * om ** 2) < 1e-6 and abs(d["centrifugal_force_N"] - 2.307) < 0.01
+    # a balance limit turns it into a pass/fail check
+    bad = MP.run_mass_properties(m, MAT, {"rotation": dict(spec["rotation"], max_unbalance_gmm=10)})
+    assert check(bad, "Static unbalance").status == FAIL and bad.status == FAIL and not bad.critical
+    good = MP.run_mass_properties(m, MAT, {"rotation": dict(spec["rotation"], max_unbalance_gmm=30)})
+    assert check(good, "Static unbalance").status == PASS
+    # mesh-only fallback agrees with the tessellated volume
+    mm = MP.run_mass_properties(M.load_model(m.mesh_path), MAT, spec)
+    assert "mesh" in mm.details["method"] and abs(mm.details["volume_mm3"] - V) / V < 0.01
+    assert abs(mm.details["cg_offset_mm"] - 3.0) < 0.01
+    # centred cylinder: no unbalance
+    c0 = MP.run_mass_properties(cad(fx.offset_cylinder(), tmp, params={"offset": 0.0}), MAT, spec)
+    assert c0.details["static_unbalance_gmm"] < 1e-6
+
+
+def test_mass_properties_is_informational_in_assessment(tmp):
+    cfg = {"model_path": fx.bracket(), "spec": {}, "printer": PR, "material": MAT, "outdir": os.path.join(tmp, "qa")}
+    out = R.run(cfg, tests=["cad_validity", "mass_properties"])
+    mp = next(t for t in out["results"] if t["test"] == "mass_properties")
+    assert mp["status"] == PASS and mp["category"] == "Dimensional compliance" and not mp["critical"]
+    assert out["assessment"]["categories"]["Dimensional compliance"] == NOT_RUN     # an info PASS does not fill a category
+    assert "mass_properties" not in report.REQUIRED_TESTS
+    res = [dict(test=n, category="x", status=PASS, critical=True) for n in report.REQUIRED_TESTS]
+    res.append(dict(test="mass_properties", category="Dimensional compliance", status=FAIL, critical=False))
+    assert report.assess(res)["overall"] == "CONDITIONAL PASS"
+
+
+# ---------------- 0.2: spec preview ----------------
+
+def test_preview_flags_wrong_selectors_only(tmp):
+    from cadqa import preview as PV
+    from cadqa.__main__ import main
+    spec = json.loads(json.dumps(SPEC))
+    spec["dimensions"][2]["face_b"]["near"] = [20, 0, 12]               # D3 top face: near point 7 mm above the face
+    spec["holes"][1]["diameter"] = 8.0                                   # H2: real hole is 5.5 mm
+    spec["structural"] = {"constraints": [{"type": "fixed", "face": {"normal": [0, 0, -1], "near": [0, 0, 0]}}],
+                          "loads": [{"face": {"normal": [0.7071, 0.7071, 0], "near": [0, 0, 20]}, "force_N": [0, 0, -5]},
+                                    {"cylinder": {"near": [-30, 0, 2], "axis": [0, 0, 1], "diameter": 5.5, "kind": "hole"},
+                                     "pressure_MPa": 1.0}]}
+    res = PV.preview(fx.bracket(), spec)
+    rows = {r["id"]: r for r in res["rows"]}
+    warned = {k for k, r in rows.items() if r["warnings"]}
+    assert warned == {"D3.face_b", "H2", "load[0]"}, warned
+    assert abs(rows["D3.face_b"]["match_distance_mm"] - 7.0) < 1e-6
+    assert abs(rows["H2"]["found"]["diameter_mm"] - 5.5) < 1e-9 and "31%" in rows["H2"]["warnings"][0]
+    assert rows["load[0]"]["found"] is None and "found nothing" in rows["load[0]"]["warnings"][0]
+    assert abs(rows["H1"]["found"]["length_mm"] - 5.0) < 1e-6 and rows["H1"]["match_distance_mm"] < 1e-9
+    assert abs(rows["D6"]["match_distance_mm"]) < 1e-6 and abs(rows["constraint[0]"]["found"]["area_mm2"] - 2352.5) < 1
+    assert abs(rows["load[1]"]["found"]["diameter_mm"] - 5.5) < 1e-9
+    # CLI: table + preview.json, non-zero exit when anything is suspicious, zero on the correct spec
+    sp = os.path.join(tmp, "spec.json")
+    json.dump(spec, open(sp, "w"))
+    assert main(["preview", "--model", fx.bracket(), "--spec", sp, "--out", tmp]) == 3
+    js = load_json(os.path.join(tmp, "preview.json"))
+    assert js["n_warnings"] == 3
+    json.dump(SPEC, open(sp, "w"))
+    assert main(["preview", "--model", fx.bracket(), "--spec", sp, "--out", tmp]) == 0
+
+
+# ---------------- 0.2: project mode ----------------
+
+def _finished_run(tmp, sub, params, name="bracket"):
+    cfg = {"model_path": fx.bracket(), "spec": SPEC, "printer": PR, "material": MAT, "outdir": os.path.join(tmp, sub),
+           "params": params, "name": name, "skip_orientation_study": True, "inspection_report": True}
+    R.run(cfg, tests=["cad_validity", "dimensional", "holes", "watertight", "manifold", "mass_properties"])
+    return cfg["outdir"]
+
+
+def test_project_dossier_and_retest(tmp):
+    from pypdf import PdfReader
+    from cadqa import project as PJ
+    from cadqa.__main__ import main
+    good = _finished_run(tmp, "good", None, name="bracket")
+    bad = _finished_run(tmp, "bad", {"hole_d": 5.0}, name="bracket_b")            # both holes undersize
+    regs = {d: load_json(os.path.join(d, "defect_register.json")) for d in (good, bad)}
+    n_crit = sum(1 for d in regs.values() for x in d if x["severity"] == "Critical")
+    n_major = sum(1 for d in regs.values() for x in d if x["severity"] == "Major")
+    assert n_crit >= 2
+    out = os.path.join(tmp, "proj")
+    assert main(["project", "--dirs", good, bad, "--out", out, "--title", "Test project"]) == 0
+    sm = load_json(os.path.join(out, "project_summary.json"))
+    assert sm["totals"]["parts"] == 2 and sm["totals"]["critical"] == n_crit and sm["totals"]["major"] == n_major
+    assert len(sm["critical_major_defects"]) == n_crit + n_major
+    parts = {p["part"]: p for p in sm["parts"]}
+    assert parts["bracket_b"]["overall"] == FAIL and parts["bracket_b"]["defect_counts"]["Critical"] >= 2
+    assert parts["bracket"]["defect_counts"]["Critical"] == 0
+    assert parts["bracket"]["mass_g"] > 10 and parts["bracket"]["filament_g"] is None      # slicer not run: no number invented
+    assert all(d["part"] == "bracket_b" for d in sm["critical_major_defects"] if d["severity"] == "Critical")
+    pages = len(PdfReader(os.path.join(out, "project_dossier.pdf")).pages)
+    parts_pages = sum(len(PdfReader(os.path.join(d, "inspection_sheet.pdf")).pages) for d in (good, bad))
+    assert pages == len(PdfReader(os.path.join(out, "project_summary.pdf")).pages) + parts_pages
+    # retest: the bad part re-run as fixed -> every baseline defect FIXED; against itself -> all STILL OPEN
+    base = PJ.build_project([bad], os.path.join(tmp, "p_base"), title="Baseline")
+    fixed = _finished_run(tmp, "fixed", None, name="bracket_b")
+    rt = PJ.build_project([fixed], os.path.join(tmp, "p_fix"), baseline=base["json"])["summary"]["retest"]
+    nb = len(base["summary"]["defects"])
+    crit_b = sum(1 for x in base["summary"]["defects"] if x["severity"] == "Critical")
+    assert rt["counts"]["FIXED"] >= crit_b and rt["counts"]["STILL OPEN"] + rt["counts"]["FIXED"] == nb
+    assert all(x["class"] != "FIXED" or x["severity"] != "Critical" or x["part"] == "bracket_b" for x in rt["rows"])
+    same = PJ.build_project([bad], os.path.join(tmp, "p_same"), baseline=base["json"])["summary"]["retest"]
+    assert same["counts"] == {"NEW": 0, "STILL OPEN": nb, "FIXED": 0, "NOT RETESTED": 0}
+    other = PJ.build_project([good], os.path.join(tmp, "p_other"), baseline=base["json"])["summary"]["retest"]
+    assert other["counts"]["NOT RETESTED"] == nb and other["counts"]["FIXED"] == 0      # a part not re-run is never "fixed"

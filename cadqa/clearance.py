@@ -120,6 +120,39 @@ def run_clearance(asm, printer, material, base_dir, outdir, tol=0.01):
             v = _overlap(mfs[a], mfs[b])
             t.add(Check(f"No collision {a} / {b}", PASS if v <= vol_tol else FAIL, f"≤{vol_tol} mm³ overlap", round(v, 4),
                         explanation="Boolean intersection volume of the assembled parts (manifold3d)."))
+    # exact minimum gaps (CAD solid to solid, BRepExtrema) for every pair that is not an allowed contact
+    min_gaps = {}
+    for g in asm.get("min_gaps", []):
+        min_gaps[tuple(sorted((g["a"], g["b"])))] = to_mm(g["min"], g.get("unit", unit))
+    gaps = []
+    for i in range(len(names)):
+        for j in range(i + 1, len(names)):
+            a, b = names[i], names[j]
+            key = tuple(sorted((a, b)))
+            if key in allowed and key not in min_gaps:
+                continue
+            res = min_gap(parts[a], parts[b])
+            req = min_gaps.get(key)
+            if res is None:
+                t.add(Check(f"Minimum gap {a} / {b}", FAIL if req is not None else WARNING, f"≥{req} mm" if req is not None else "reported",
+                            None, explanation="Gap could not be measured (no geometry).", critical=req is not None))
+                continue
+            gap, pa, pb, method = res
+            gaps.append({"a": a, "b": b, "gap_mm": gap, "point_a": pa, "point_b": pb, "method": method,
+                         "required_min_mm": req})
+            loc = ((np.asarray(pa) + np.asarray(pb)) / 2).round(4).tolist()
+            expl = (f"{method}. Closest points: {a} {np.round(pa, 3).tolist()}, {b} {np.round(pb, 3).tolist()}."
+                    + (" The parts touch or overlap (see the collision check)." if gap <= 1e-6 else ""))
+            if req is None:
+                t.add(Check(f"Minimum gap {a} / {b}", PASS, "reported (no minimum specified)", round(gap, 4), None, None, loc,
+                            expl, critical=False))
+            else:
+                t.add(Check(f"Minimum gap {a} / {b}", PASS if gap >= req - 1e-9 else FAIL, f"≥{req} mm", round(gap, 4),
+                            f"≥{req}", round(gap - req, 4), loc, expl, critical=True))
+    for key in min_gaps:
+        if any(k not in parts for k in key):
+            t.add(Check(f"Minimum gap {key[0]} / {key[1]}", FAIL, f"≥{min_gaps[key]} mm", None,
+                        explanation=f"min_gaps names a part that is not in the assembly (parts: {names})."))
     # motion sweeps
     for mv in asm.get("motion", []):
         name = mv["part"]
@@ -142,9 +175,40 @@ def run_clearance(asm, printer, material, base_dir, outdir, tol=0.01):
         st = PASS if worst[0] <= vol_tol else FAIL
         t.add(Check(f"Motion {name} {mv['type']} {lo}..{hi}", st, f"≤{vol_tol} mm³ overlap through range", round(worst[0], 4),
                     None, None, None, f"Swept in {steps} steps." + (f" Worst collision at {worst[1]}." if worst[1] is not None else "")))
-    t.details.update({"fits": fits, "calibrated": calibrated, "parts": names})
+    t.details.update({"fits": fits, "calibrated": calibrated, "parts": names, "gaps": gaps})
     t.finalize(f"{len(fits)} fit(s), {len(names)} part(s) checked.")
     return t
+
+
+def min_gap(pa, pb):
+    """Minimum distance between two assembled parts: exact on CAD solids (BRepExtrema_DistShapeShape), else a mesh estimate.
+
+    Returns (gap_mm, point_on_a, point_on_b, method) or None. Overlapping or touching solids give 0."""
+    if pa.has_cad and pb.has_cad:
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+        ext = BRepExtrema_DistShapeShape(pa.solid.wrapped, pb.solid.wrapped)
+        ext.Perform()
+        if ext.IsDone() and ext.NbSolution() > 0:
+            p1, p2 = ext.PointOnShape1(1), ext.PointOnShape2(1)
+            return (float(ext.Value()), [p1.X(), p1.Y(), p1.Z()], [p2.X(), p2.Y(), p2.Z()],
+                    "Exact CAD solid-to-solid distance (OpenCASCADE BRepExtrema_DistShapeShape)")
+    if pa.mesh is None or pb.mesh is None:
+        return None
+    ma, mb = _merge(pa.mesh), _merge(pb.mesh)
+    try:
+        if _overlap(_manifold(ma), _manifold(mb)) > 1e-9:
+            c = ma.vertices[0].tolist()
+            return 0.0, c, c, "Mesh estimate (parts overlap)"
+    except Exception:
+        pass
+    best = None
+    for src, dst, flip in ((ma, mb, False), (mb, ma, True)):
+        q, d, _ = trimesh.proximity.closest_point(dst, src.vertices)
+        k = int(np.argmin(d))
+        if best is None or d[k] < best[0]:
+            best = (float(d[k]), (q[k].tolist(), src.vertices[k].tolist()) if flip else (src.vertices[k].tolist(), q[k].tolist()))
+    return (best[0], best[1][0], best[1][1],
+            "Mesh estimate (vertex-to-surface, an upper bound on the true gap; supply CAD solids for the exact value)")
 
 
 def _merge(mesh):

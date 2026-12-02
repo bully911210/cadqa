@@ -14,11 +14,11 @@ import trimesh
 
 from .core import (PASS, FAIL, WARNING, NOT_RUN, TestResult, Check, load_json, setup_logging, log, not_run)
 from . import model as M
-from . import dimensional, validity, printability, slicer, clearance, fea, report, layers, orient
+from . import dimensional, validity, printability, slicer, clearance, fea, report, layers, orient, massprops
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ALL_TESTS = ["cad_validity", "dimensional", "holes", "watertight", "manifold", "wall_thickness", "overhang",
-             "build_volume", "slicer", "layers", "orientation", "clearance", "structural"]
+             "build_volume", "slicer", "layers", "orientation", "clearance", "structural", "mass_properties"]
 
 
 def load_config(kind, name_or_path):
@@ -96,7 +96,8 @@ def single_pass(cfg, params=None, orientation=None, export_tol=None, mesh_overri
     out["layers"] = run("layers", lambda: layers.run_layers(gpath, printer, material))
     lv = None
     if cfg.get("structural") and cfg["structural"].get("loads"):
-        lv = np.sum([np.asarray(l["force_N"], float) if "force_N" in l else -np.asarray(l["face"]["normal"], float)
+        lv = np.sum([np.asarray(l["force_N"], float) if "force_N" in l else
+                     (-np.asarray(l["face"]["normal"], float) if "face" in l else np.zeros(3))   # bore pressure nets ~zero
                      for l in cfg["structural"]["loads"]], axis=0)
     if not cfg.get("skip_orientation_study"):
         out["orientation"] = run("orientation", lambda: orient.run_orientation_study(md, printer, material, spec,
@@ -105,6 +106,7 @@ def single_pass(cfg, params=None, orientation=None, export_tol=None, mesh_overri
     out["clearance"] = run("clearance", lambda: clearance.run_clearance(cfg.get("assembly"), printer, material,
                                                                        cfg.get("base_dir", "."), os.path.join(outdir, "assembly")))
     out["structural"] = run("structural", lambda: fea.run_structural(md, cfg.get("structural"), material, os.path.join(outdir, "fea")))
+    out["mass_properties"] = run("mass_properties", lambda: massprops.run_mass_properties(md, material, spec))
     results = [out[k].to_dict() for k in ALL_TESTS if out.get(k) is not None]
     return md, results, timings
 

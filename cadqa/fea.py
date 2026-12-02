@@ -68,7 +68,6 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
     if not ccx or gmsh is None:
         return not_run("structural", f"Solver chain unavailable (ccx={bool(ccx)}, gmsh={gmsh is not None}).", critical)
     os.makedirs(outdir, exist_ok=True)
-    job = os.path.join(outdir, "fea_job")
     step = os.path.join(outdir, "fea_geom.step")
     # geometry in print orientation so Z = build direction (layer axis)
     import cadquery as cq
@@ -77,58 +76,16 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
     cq.exporters.export(solid, step)
     lo, hi = M.bbox(solid)
     size = mesh_size or sspec.get("mesh_size_mm") or max(min(hi - lo) / 4, 0.5)
-    nodes, tets, tris = _mesh(step, size, order)
     unit = sspec.get("units", "mm")
-    # constraints
-    fixed = set()
-    cons_desc = []
-    for c in sspec["constraints"]:
-        sel = _select_face_nodes(solid, c["face"], nodes, tris, unit, T)
-        if sel is None or len(sel) == 0:
-            return _fail_setup(f"Constraint face {c['face']} not found", critical)
-        fixed |= set(sel.tolist())
-        cons_desc.append({"type": c.get("type", "fixed"), "face": c["face"], "nodes": int(len(sel))})
-    # loads (consistent nodal forces for 6-node triangles: corners 0, midsides 1/3)
-    cload = {}
-    loads_desc = []
-    for ld in sspec.get("loads") or []:
-        tri_sel = _select_face_tris(solid, ld["face"], nodes, tris, unit, T)
-        if tri_sel is None or len(tri_sel) == 0:
-            return _fail_setup(f"Load face {ld['face']} not found", critical)
-        areas = np.array([_tri_area(nodes, tr) for tr in tri_sel])
-        A = areas.sum()
-        if "pressure_MPa" in ld:
-            fr = _face_frame(solid, ld["face"], unit, T)
-            F = -fr[1] * ld["pressure_MPa"] * A          # pushes into the face (against its outward normal)
-            ld = dict(ld, force_N=(np.linalg.inv(T[:3, :3]) @ F).round(3).tolist())
-        else:
-            F = T[:3, :3] @ np.asarray(ld["force_N"], float)
-        for tr, a in zip(tri_sel, areas):
-            share = F * a / A
-            ids = tr[3:6] if len(tr) == 6 else tr[:3]
-            w = 1 / 3
-            for nid in ids:
-                cload[nid] = cload.get(nid, 0) + share * w
-        loads_desc.append({"face": ld["face"], "force_N": ld["force_N"], "area_mm2": round(float(A), 3),
-                           **({"pressure_MPa": ld["pressure_MPa"]} if "pressure_MPa" in ld else {})})
-    centrif = None
-    dens = mat.get("density_g_cm3") or material_cfg.get("density_g_cm3")
-    if sspec.get("centrifugal"):
-        cf = sspec["centrifugal"]
-        if not dens:
-            return _fail_setup("Centrifugal load needs material density.", critical)
-        om = cf["rpm"] * 2 * math.pi / 60
-        ax = T[:3, :3] @ M._unit(cf.get("axis", [0, 0, 1]))
-        org = (T @ np.append(np.asarray(cf.get("origin", [0, 0, 0]), float), 1))[:3]
-        centrif = (om ** 2, org, ax)
-        loads_desc.append({"centrifugal_rpm": cf["rpm"], "axis": cf.get("axis", [0, 0, 1]), "origin": cf.get("origin", [0, 0, 0])})
-    _write_inp(job + ".inp", nodes, tets, fixed, cload, mat, order, density=dens * 1e-9 if centrif else None, centrif=centrif)
-    p = subprocess.run([ccx, "-i", os.path.basename(job)], cwd=outdir, capture_output=True, text=True, timeout=1800)
-    if p.returncode != 0 or not os.path.exists(job + ".dat"):
-        return _fail_setup("CalculiX failed: " + (p.stdout + p.stderr)[-800:], critical)
-    disp, stress = _read_dat(job + ".dat")
-    if disp is None or stress is None:
-        return _fail_setup("Could not parse CalculiX results.", critical)
+    try:
+        sol = _solve_static(ccx, outdir, solid, step, sspec, mat, material_cfg, T, unit, size, order, "fea_job")
+    except _SetupError as e:
+        return _fail_setup(str(e), critical)
+    nodes, tets, tris, fixed, cload = sol["nodes"], sol["tets"], sol["tris"], sol["fixed"], sol["cload"]
+    disp, stress, centrif, loads_desc, cons_desc = sol["disp"], sol["stress"], sol["centrif"], sol["loads_desc"], sol["cons_desc"]
+    conv = None
+    if sspec.get("convergence"):
+        conv = _convergence(ccx, outdir, solid, step, sspec, mat, material_cfg, T, unit, size, order, sol)
     umag = np.linalg.norm(disp[:, 1:4], axis=1)
     iu = int(np.argmax(umag))
     s = stress[:, 2:8]   # sxx syy szz sxy sxz syz
@@ -183,6 +140,8 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
     u_nodal[disp[:, 0].astype(int)] = disp[:, 1:4]
     fields = os.path.join(outdir, "fea_fields.npz")
     extra = {}
+    if sol.get("s6_extrap") is not None:
+        extra["s6_extrap"] = sol["s6_extrap"]
     modal_res = buck_res = None
     if sspec.get("modal"):
         modal_res = _run_modal(ccx, outdir, nodes, tets, fixed, mat, order, material_cfg, sspec, centrif=None)
@@ -213,6 +172,26 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
     else:
         t.add(Check("Maximum displacement", PASS, "reported (no limit given)", float(umag[iu]), None, None,
                     nodes[nid_u].round(3).tolist(), "No displacement limit specified.", False))
+    if conv is not None:
+        if "error" in conv:
+            t.add(Check("Mesh convergence", WARNING, "second solve with mesh size / 1.5", None,
+                        explanation="Refined solve failed: " + conv["error"], critical=False))
+        else:
+            ok_u = conv["disp_change_pct"] <= conv["max_disp_change_pct"]
+            ok_s = conv["stress_change_pct"] <= conv["max_stress_change_pct"]
+            expl = (f"Max displacement {conv['coarse']['max_displacement_mm']:.5g} mm (h = {conv['coarse']['mesh_size_mm']:.4g} mm, "
+                    f"{conv['coarse']['nodes']} nodes) vs {conv['fine']['max_displacement_mm']:.5g} mm (h = {conv['fine']['mesh_size_mm']:.4g} mm, "
+                    f"{conv['fine']['nodes']} nodes): change {conv['disp_change_pct']:.2f}%. Max von Mises {conv['coarse']['max_von_mises_MPa']:.4g} "
+                    f"vs {conv['fine']['max_von_mises_MPa']:.4g} MPa: change {conv['stress_change_pct']:.2f}%.")
+            if not ok_u:
+                expl += f" Displacement changed by more than {conv['max_disp_change_pct']}%: the mesh is too coarse; reduce mesh_size_mm."
+            if not ok_s:
+                expl += (f" Peak stress changed by more than {conv['max_stress_change_pct']}%: peak stress at a sharp corner or at a constraint "
+                         "may not converge (a stress singularity); judge strength away from such points or add a fillet.")
+            t.add(Check("Mesh convergence", PASS if ok_u and ok_s else WARNING,
+                        f"displacement change ≤{conv['max_disp_change_pct']}%, stress change ≤{conv['max_stress_change_pct']}%",
+                        f"Δu {conv['disp_change_pct']:.2f}%, Δσ {conv['stress_change_pct']:.2f}%", None, round(conv["disp_change_pct"], 3),
+                        conv["fine"].get("max_von_mises_location"), expl, critical=False))
     if modal_res is not None:
         if "error" in modal_res:
             t.add(Check("Modal analysis", WARNING, "solved", None, explanation=modal_res["error"], critical=False))
@@ -243,7 +222,7 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
                         "Applied load x factor = predicted elastic buckling load (linear eigenvalue, no imperfections).",
                         critical))
     t.details.update({
-        "modal": modal_res, "buckling": buck_res,
+        "modal": modal_res, "buckling": buck_res, "convergence": conv,
         "max_principal_MPa": float(principal[:, 2].max()), "min_principal_MPa": float(principal[:, 0].min()),
         "max_equivalent_strain": float(e_eq.max()),
         "solver": "Gmsh tet{} + CalculiX static".format(10 if order == 2 else 4),
@@ -263,6 +242,191 @@ def run_structural(model, sspec, material_cfg, outdir, mesh_size=None, order=2):
     })
     t.finalize(f"σvm max {vm[ivm]:.2f} MPa, δmax {umag[iu]:.3f} mm, SF {sf:.2f} (required {req_sf}).")
     return t
+
+
+class _SetupError(Exception):
+    pass
+
+
+def _von_mises(stress):
+    s = stress[:, 2:8]
+    return np.sqrt(0.5 * ((s[:, 0] - s[:, 1]) ** 2 + (s[:, 1] - s[:, 2]) ** 2 + (s[:, 2] - s[:, 0]) ** 2)
+                   + 3 * (s[:, 3] ** 2 + s[:, 4] ** 2 + s[:, 5] ** 2))
+
+
+def _solve_static(ccx, outdir, solid, step, sspec, mat, material_cfg, T, unit, size, order, jobname):
+    """Mesh, apply constraints and loads, write the deck and run the static CalculiX solve. Raises _SetupError."""
+    job = os.path.join(outdir, jobname)
+    nodes, tets, tris = _mesh(step, size, order)
+    # constraints
+    fixed = set()
+    cons_desc = []
+    for c in sspec["constraints"]:
+        sel, info = _select_nodes(solid, c, nodes, tris, unit, T)
+        if sel is None or len(sel) == 0:
+            raise _SetupError(f"Constraint {_sel_label(c)} not found")
+        fixed |= set(sel.tolist())
+        cons_desc.append({"type": c.get("type", "fixed"), **_sel_entry(c), "nodes": int(len(sel)), **info})
+    # loads (consistent nodal forces for 6-node triangles: corners 0, midsides 1/3)
+    cload = {}
+    loads_desc = []
+    for ld in sspec.get("loads") or []:
+        tri_sel, info = _select_tris(solid, ld, nodes, tris, unit, T)
+        if tri_sel is None or len(tri_sel) == 0:
+            raise _SetupError(f"Load {_sel_label(ld)} not found")
+        areas = np.array([_tri_area(nodes, tr) for tr in tri_sel])
+        A = areas.sum()
+        if "cylinder" in ld and "pressure_MPa" in ld:
+            # pressure on a curved face: each triangle is pushed along its own normal, into the material
+            shares = _cyl_pressure_forces(nodes, tri_sel, info["_g"], ld["pressure_MPa"])
+            F = shares.sum(axis=0)
+            ld = dict(ld, force_N=(np.linalg.inv(T[:3, :3]) @ F).round(3).tolist())
+        elif "pressure_MPa" in ld:
+            fr = _face_frame(solid, ld["face"], unit, T)
+            F = -fr[1] * ld["pressure_MPa"] * A          # pushes into the face (against its outward normal)
+            ld = dict(ld, force_N=(np.linalg.inv(T[:3, :3]) @ F).round(3).tolist())
+            shares = np.outer(areas / A, F)
+        else:
+            F = T[:3, :3] @ np.asarray(ld["force_N"], float)
+            shares = np.outer(areas / A, F)
+        for tr, share in zip(tri_sel, shares):
+            ids = tr[3:6] if len(tr) == 6 else tr[:3]
+            w = 1 / 3
+            for nid in ids:
+                cload[nid] = cload.get(nid, 0) + share * w
+        info = {k: v for k, v in info.items() if not k.startswith("_")}
+        loads_desc.append({**_sel_entry(ld), "force_N": ld["force_N"], "area_mm2": round(float(A), 3),
+                           **({"pressure_MPa": ld["pressure_MPa"]} if "pressure_MPa" in ld else {}), **info})
+    centrif = None
+    dens = mat.get("density_g_cm3") or material_cfg.get("density_g_cm3")
+    if sspec.get("centrifugal"):
+        cf = sspec["centrifugal"]
+        if not dens:
+            raise _SetupError("Centrifugal load needs material density.")
+        om = cf["rpm"] * 2 * math.pi / 60
+        ax = T[:3, :3] @ M._unit(cf.get("axis", [0, 0, 1]))
+        org = (T @ np.append(np.asarray(cf.get("origin", [0, 0, 0]), float), 1))[:3]
+        centrif = (om ** 2, org, ax)
+        loads_desc.append({"centrifugal_rpm": cf["rpm"], "axis": cf.get("axis", [0, 0, 1]), "origin": cf.get("origin", [0, 0, 0])})
+    _write_inp(job + ".inp", nodes, tets, fixed, cload, mat, order, density=dens * 1e-9 if centrif else None, centrif=centrif)
+    p = subprocess.run([ccx, "-i", os.path.basename(job)], cwd=outdir, capture_output=True, text=True, timeout=1800)
+    if p.returncode != 0 or not os.path.exists(job + ".dat"):
+        raise _SetupError("CalculiX failed: " + (p.stdout + p.stderr)[-800:])
+    disp, stress = _read_dat(job + ".dat")
+    if disp is None or stress is None:
+        raise _SetupError("Could not parse CalculiX results.")
+    return {"nodes": nodes, "tets": tets, "tris": tris, "fixed": fixed, "cload": cload, "disp": disp, "stress": stress,
+            "s6_extrap": _read_frd_stress(job + ".frd", len(nodes)),
+            "centrif": centrif, "loads_desc": loads_desc, "cons_desc": cons_desc, "mesh_size_mm": size}
+
+
+def _peaks(sol, T):
+    umag = np.linalg.norm(sol["disp"][:, 1:4], axis=1)
+    vm = _von_mises(sol["stress"])
+    ivm = int(np.argmax(vm))
+    loc = sol["nodes"][sol["tets"][int(sol["stress"][ivm, 0])][:4]].mean(axis=0)
+    loc = (np.linalg.inv(T) @ np.append(loc, 1))[:3]
+    return {"max_displacement_mm": float(umag.max()), "max_von_mises_MPa": float(vm[ivm]),
+            "max_von_mises_location": loc.round(3).tolist(), "mesh_size_mm": float(sol["mesh_size_mm"]),
+            "nodes": int(len(sol["nodes"])), "elements": int(len(sol["tets"]))}
+
+
+def _convergence(ccx, outdir, solid, step, sspec, mat, material_cfg, T, unit, size, order, sol):
+    """Re-solve the static case with the mesh size divided by `refine` (default 1.5) and compare the peaks."""
+    cv = sspec["convergence"] if isinstance(sspec["convergence"], dict) else {}
+    refine = float(cv.get("refine", 1.5))
+    try:
+        fine = _solve_static(ccx, outdir, solid, step, sspec, mat, material_cfg, T, unit, size / refine, order, "fea_job_fine")
+    except _SetupError as e:
+        return {"error": str(e)}
+    a, b = _peaks(sol, T), _peaks(fine, T)
+
+    def pct(x, y):
+        return abs(y - x) / abs(y) * 100 if abs(y) > 0 else (0.0 if x == y else math.inf)
+    return {"coarse": a, "fine": b, "refine_factor": refine,
+            "disp_change_pct": pct(a["max_displacement_mm"], b["max_displacement_mm"]),
+            "stress_change_pct": pct(a["max_von_mises_MPa"], b["max_von_mises_MPa"]),
+            "max_disp_change_pct": float(cv.get("max_disp_change_pct", 5.0)),
+            "max_stress_change_pct": float(cv.get("max_stress_change_pct", 15.0)),
+            "note": "Changes are relative to the refined mesh. Reported results (stress maps, safety factor) come from the base mesh."}
+
+
+def _sel_label(entry):
+    return f"cylinder {entry['cylinder']}" if "cylinder" in entry else f"face {entry.get('face')}"
+
+
+def _sel_entry(entry):
+    return {"cylinder": entry["cylinder"]} if "cylinder" in entry else {"face": entry.get("face")}
+
+
+def _cyl_find(solid, cs, unit, T):
+    """Locate a cylindrical CAD face from a selector {near, axis, diameter, kind} given in the model frame."""
+    near = np.asarray(to_mm(cs["near"], unit), float)
+    axis = M._unit(cs.get("axis", [0, 0, 1]))
+    d = to_mm(cs.get("diameter"), unit)
+    kind = cs.get("kind", "hole")
+    if kind not in ("hole", "boss"):
+        raise _SetupError(f"cylinder kind must be 'hole' or 'boss', got {kind!r}")
+    near_o = (T @ np.append(near, 1))[:3]
+    ax_o = T[:3, :3] @ axis
+    return M.find_cylinder(solid, near_o, ax_o, want_hole=(kind == "hole"), radius_hint=d / 2 if d else None)
+
+
+def _cyl_tri_mask(nodes, tris, g):
+    a, p0, R = g["axis"], g["axis_point"], g["radius"]
+    tol = max(0.005, 1e-3 * R)
+    cp = nodes[tris[:, :3]]                        # (n, 3 corners, xyz)
+    v = cp - p0
+    t = v @ a
+    rad = np.linalg.norm(v - t[..., None] * a, axis=-1)
+    on = (np.abs(rad - R) < tol).all(axis=1) & (t >= g["tmin"] - tol).all(axis=1) & (t <= g["tmax"] + tol).all(axis=1)
+    n = np.cross(cp[:, 1] - cp[:, 0], cp[:, 2] - cp[:, 0])
+    n /= np.linalg.norm(n, axis=1)[:, None] + 1e-15
+    return on & (np.abs(n @ a) < 0.3)              # a curved-wall facet, not an end-face triangle touching the rim
+
+
+def _cyl_info(g, T):
+    Ti = np.linalg.inv(T)
+    a = g["axis"]
+    e0 = g["axis_point"] + g["tmin"] * a
+    e1 = g["axis_point"] + g["tmax"] * a
+    back = lambda p: (Ti @ np.append(p, 1))[:3].round(4).tolist()
+    return {"found_diameter_mm": round(2 * g["radius"], 4), "found_axis_ends": [back(e0), back(e1)],
+            "found_kind": "hole" if g["is_hole"] else "boss", "_g": g}
+
+
+def _cyl_pressure_forces(nodes, tri_sel, g, p):
+    a, p0 = g["axis"], g["axis_point"]
+    cp = nodes[tri_sel[:, :3]]
+    n = np.cross(cp[:, 1] - cp[:, 0], cp[:, 2] - cp[:, 0])
+    area = 0.5 * np.linalg.norm(n, axis=1)
+    n /= (2 * area)[:, None] + 1e-15
+    cen = cp.mean(axis=1) - p0
+    radial = cen - np.outer(cen @ a, a)
+    into = radial if g["is_hole"] else -radial     # bore pressure pushes outward, pressure on a boss pushes inward
+    flip = np.sign(np.einsum("ij,ij->i", n, into))
+    flip[flip == 0] = 1
+    return (n * flip[:, None]) * (p * area)[:, None]
+
+
+def _select_nodes(solid, entry, nodes, tris, unit, T):
+    if "cylinder" in entry:
+        g = _cyl_find(solid, entry["cylinder"], unit, T)
+        if g is None:
+            return None, {}
+        sel = tris[_cyl_tri_mask(nodes, tris, g)]
+        info = {k: v for k, v in _cyl_info(g, T).items() if not k.startswith("_")}
+        return np.unique(sel.ravel()), info
+    return _select_face_nodes(solid, entry["face"], nodes, tris, unit, T), {}
+
+
+def _select_tris(solid, entry, nodes, tris, unit, T):
+    if "cylinder" in entry:
+        g = _cyl_find(solid, entry["cylinder"], unit, T)
+        if g is None:
+            return None, {}
+        return tris[_cyl_tri_mask(nodes, tris, g)], _cyl_info(g, T)
+    return _select_face_tris(solid, entry["face"], nodes, tris, unit, T), {}
 
 
 def _fail_setup(msg, critical):
@@ -404,7 +568,7 @@ def _write_inp(path, nodes, tets, fixed, cload, mat, order, kind="static", densi
                 if abs(F[d]) > 0:
                     f.write(f"{int(nid) + 1}, {d + 1}, {F[d]:.9g}\n")
         if kind == "static":
-            f.write("*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS\n")
+            f.write("*NODE PRINT, NSET=NALL\nU\n*EL PRINT, ELSET=EALL\nS\n*EL FILE\nS\n")
         f.write("*END STEP\n")
 
 
@@ -436,6 +600,31 @@ def _read_dat(path):
     d = np.array(disp)
     d[:, 0] -= 1
     return d, np.array(stress)
+
+
+def _read_frd_stress(path, nn):
+    """Nodal stresses as extrapolated from the integration points and averaged by CalculiX itself (.frd, *EL FILE S).
+
+    Returned in cadqa order sxx syy szz sxy sxz syz; None when the file or block is missing."""
+    if not os.path.exists(path):
+        return None
+    out = np.full((nn, 6), np.nan)
+    found = False
+    with open(path) as f:
+        block = False
+        for line in f:
+            if line.startswith(" -4  STRESS"):
+                block, found = True, True
+                continue
+            if block:
+                if line.startswith(" -3"):
+                    break
+                if line.startswith(" -1"):
+                    nid = int(line[3:13]) - 1
+                    v = [float(line[13 + 12 * j:25 + 12 * j]) for j in range(6)]   # SXX SYY SZZ SXY SYZ SZX
+                    if 0 <= nid < nn:
+                        out[nid] = [v[0], v[1], v[2], v[3], v[5], v[4]]
+    return out if found else None
 
 
 def _nodal_diameters(nodes, shapes, axis, origin):

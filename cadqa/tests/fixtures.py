@@ -181,3 +181,38 @@ def build(p):
 
 def pendant():
     return write("pendant.py", PENDANT)
+
+BOX = """
+import cadquery as cq
+PARAMS = {"x": 10.0, "y": 10.0, "z": 10.0}
+def build(p):
+    return cq.Workplane("XY").box(p["x"], p["y"], p["z"], centered=False)
+"""
+
+
+def box():
+    return write("box.py", BOX)
+
+
+TUBE = """
+import cadquery as cq
+PARAMS = {"ri": 5.0, "ro": 10.0, "length": 40.0}
+def build(p):
+    return cq.Workplane("XY").circle(p["ro"]).circle(p["ri"]).extrude(p["length"])
+"""
+
+
+def tube():
+    return write("tube.py", TUBE)
+
+
+OFFSET_CYL = """
+import cadquery as cq
+PARAMS = {"r": 10.0, "h": 20.0, "offset": 3.0}
+def build(p):
+    return cq.Workplane("XY").circle(p["r"]).extrude(p["h"]).translate((p["offset"], 0, 0))
+"""
+
+
+def offset_cylinder():
+    return write("offset_cyl.py", OFFSET_CYL)

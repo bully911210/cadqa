@@ -7,7 +7,7 @@ from . import insights
 PREFIX = {
     "dimensional": "DM", "holes": "HL", "cad_validity": "GE", "watertight": "GE", "manifold": "GE", "build_volume": "BV",
     "slicer": "SL", "layers": "LY", "clearance": "CL", "overhang": "OH", "structural": "ST", "orientation": "OR",
-    "wall_thickness": "TH",
+    "wall_thickness": "TH", "mass_properties": "MP",
 }
 INSIGHT_PREFIX = {
     "Peak stress": "ST", "Layer-line tension": "LA", "Thin wall": "TH", "Sharp internal corner": "SC",
@@ -23,6 +23,7 @@ CORRECTIONS = {
     "LY": "Add supports, a chamfer, or re-orient so every island starts on material from the layer below.",
     "CL": "Adjust mating diameters to the fit class, using measured printer compensation.",
     "OR": "Adopt the recommended orientation if the load path allows it, then rerun structural and slicer tests.",
+    "MP": "Rebalance the rotating part (move or remove mass so the centre of gravity lies on the rotation axis), then rerun mass properties.",
     "TH": "Increase local wall thickness to at least the minimum (whole number of extrusion lines), regenerate, rerun all tests.",
 }
 

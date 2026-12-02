@@ -1,0 +1,8 @@
+include README.md
+include pyproject.toml
+include scripts/install_system_deps.sh
+recursive-include cadqa/configs *.json
+recursive-include cadqa/schemas *.json *.md
+recursive-include cadqa/assets *
+recursive-include cadqa/tests *.py
+global-exclude __pycache__ *.py[cod]

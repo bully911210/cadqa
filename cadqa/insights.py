@@ -27,6 +27,28 @@ def fea_fields(results, md):
     d["nodes_model"] = (np.c_[d["nodes"], np.ones(len(d["nodes"]))] @ Tinv.T)[:, :3]
     d["u_model"] = d["u"] @ Tinv[:3, :3].T
     d["details"] = st["details"]
+    # Maps use CalculiX's own extrapolated nodal stresses when available: averaging element means
+    # under-reads steep gradients (about 23 % low at a pressurised bore).
+    s = d.get("s6_extrap")
+    if s is not None and np.isfinite(s).all():
+        sxx, syy, szz, sxy, sxz, syz = (s[:, i] for i in range(6))
+        d["vm"] = np.sqrt(0.5 * ((sxx - syy) ** 2 + (syy - szz) ** 2 + (szz - sxx) ** 2) + 3 * (sxy ** 2 + sxz ** 2 + syz ** 2))
+        d["szz"] = szz
+        sig = np.zeros((len(s), 3, 3))
+        sig[:, 0, 0], sig[:, 1, 1], sig[:, 2, 2] = sxx, syy, szz
+        sig[:, 0, 1] = sig[:, 1, 0] = sxy
+        sig[:, 0, 2] = sig[:, 2, 0] = sxz
+        sig[:, 1, 2] = sig[:, 2, 1] = syz
+        pr = np.linalg.eigvalsh(sig)
+        d["s1"], d["s3"] = pr[:, 2], pr[:, 0]
+        mat = d["details"].get("material_used") or {}
+        if mat.get("tensile_strength_xy_MPa") and mat.get("tensile_strength_z_MPa"):
+            with np.errstate(divide="ignore", invalid="ignore"):
+                d["sf"] = np.minimum(np.where(d["vm"] > 0, mat["tensile_strength_xy_MPa"] / d["vm"], 99),
+                                     np.where(szz > 0, mat["tensile_strength_z_MPa"] / szz, 99)).clip(max=99)
+        d["stress_source"] = "CalculiX extrapolated nodal stresses"
+    else:
+        d["stress_source"] = "element-mean average (under-reads steep gradients)"
     return d
 
 
